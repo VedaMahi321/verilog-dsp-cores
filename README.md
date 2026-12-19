@@ -1,6 +1,6 @@
 # Verilog DSP cores
 
-[![simulation](https://github.com/VedaMahi321/verilog-dsp-cores/actions/workflows/sim.yml/badge.svg)](https://github.com/VedaMahi321/verilog-dsp-cores/actions/workflows/sim.yml)
+[![simulation](https://github.com/VedaMahi321/verilog-dsp-cores/actions/workflows/sim.yml/badge.svg)](https://github.com/VedaMahi321/verilog-dsp-cores/actions/workflows/sim.yml) [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25416858.svg)](https://doi.org/10.5281/zenodo.25416858)
 
 Fixed-point DSP building blocks in Verilog, each checked **bit for bit** against a
 Python model of the same arithmetic, then placed and routed for an Artix-7.
