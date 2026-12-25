@@ -107,3 +107,81 @@ mask = np.ones(nn, bool); mask[max(0, k0 - 8):k0 + 9] = False
 sfdr = 10 * np.log10(S[k0] / S[mask].max())
 print(f"NCO: f = {FTW / 2**PW:.7f} fs, amplitude {np.max(np.abs(s)):.0f}, SFDR = {sfdr:.1f} dB")
 (OUT / "summary.txt").write_text(f"{np.max(np.abs(err)):.2f} {np.max(np.abs(got-ref)):.2f} {sfdr:.2f}\n")
+
+# ---------------- CIC decimator ----------------
+CN, CR, CB = 3, 8, 16 + 3 * 3          # stages, decimation, register width
+
+
+def cic_model(x):
+    """Cycle-accurate model of rtl/cic_dec.v (registers wrap at CB bits)."""
+    integ = [0] * CN
+    comb = [0] * CN
+    cnt = 0
+    out = []
+    for v in x:
+        old = integ[:]
+        integ[0] = wrap(old[0] + int(v), CB)
+        for k in range(1, CN):
+            integ[k] = wrap(old[k] + old[k - 1], CB)
+        if cnt == CR - 1:
+            cnt = 0
+            c = old[CN - 1]
+            for k in range(CN):
+                c, comb[k] = wrap(c - comb[k], CB), c
+            out.append(c)
+        else:
+            cnt += 1
+    return out
+
+
+ncic = 4096
+xc = np.concatenate([rng.integers(-32768, 32768, 2048),
+                     np.round(32767 * np.cos(2 * np.pi * 0.002 * np.arange(1024))),
+                     np.full(512, 32767), np.full(512, -32768)]).astype(int)
+yc = cic_model(xc)
+save("cic_x.hex", [hexw(v, 16) for v in xc])
+save("cic_y.hex", [hexw(v, CB).zfill(7) for v in yc])
+# ideal CIC: N cascaded length-R moving sums, then keep every R-th sample
+ideal = xc.astype(np.int64)
+for _ in range(CN):
+    ideal = np.convolve(ideal, np.ones(CR, dtype=np.int64))[:len(xc)]
+best = None
+for d in range(0, 3 * CR):
+    for ph in range(CR):
+        cand = ideal[ph::CR]
+        a = np.array(yc[d:d + 400]); b = cand[:400]
+        if len(b) == 400 and np.array_equal(a, b):
+            best = (d, ph)
+            break
+    if best:
+        break
+assert best is not None, "CIC model does not match the ideal moving-sum cascade"
+assert 32767 * CR ** CN < 2 ** (CB - 1) and -32768 * CR ** CN >= -2 ** (CB - 1), "bit growth"
+assert max(yc) < 2 ** (CB - 1) and min(yc) >= -2 ** (CB - 1)
+neg = cic_model(np.full(200, -32768))[-1]
+assert neg == -32768 * CR ** CN == -2 ** (CB - 1), "full-scale negative input reaches the register limit exactly"
+dc = cic_model(np.full(200, 32767))[-1]
+assert dc == 32767 * CR ** CN, "DC gain must be (R M)^N"
+f = np.linspace(1e-4, 0.5, 2000)
+Hcf = np.abs(np.sin(np.pi * f * CR) / np.sin(np.pi * f)) ** CN
+hi = np.ones(1)
+for _ in range(CN):
+    hi = np.convolve(hi, np.ones(CR))
+Hfft = np.abs(np.exp(-2j * np.pi * np.outer(f, np.arange(len(hi)))) @ hi)
+assert np.max(np.abs(Hfft - Hcf)) < 1e-9 * CR ** CN
+alias = 20 * np.log10(Hcf[np.argmin(np.abs(f - (1 / CR - 0.01)))] / CR ** CN)
+print(f"CIC: N={CN} R={CR}, {len(yc)} outputs, exact moving-sum cascade (lag {best[0]} outputs, phase {best[1]}), "
+      f"DC gain {CR**CN}, {CB} bits, |H| at f = 1/R - 0.01: {alias:.1f} dB")
+
+# ---------------- half-band filter (design checks only) ----------------
+nh = np.arange(23) - 11
+hb = 0.5 * np.sinc(nh / 2) * np.kaiser(23, 8.0)          # windowed ideal half-band, centre tap 1/2
+idx = np.arange(len(hb)) - len(hb) // 2
+assert np.all(np.abs(hb[(idx % 2 == 0) & (idx != 0)]) < 1e-12), "even-offset taps must be zero"
+assert abs(hb[len(hb) // 2] - 0.5) < 1e-12, "centre tap must be 1/2"
+fz = np.linspace(0, 0.5, 1001)
+Hz = np.real(np.exp(-2j * np.pi * np.outer(fz, idx)) @ hb)       # zero-phase response
+assert np.max(np.abs(Hz + Hz[::-1] - 1)) < 1e-12, "H(f) + H(1/2 - f) = 1"
+stop = 20 * np.log10(np.max(np.abs(Hz[fz >= 0.4])))
+print(f"Half-band: {len(hb)} taps, {np.count_nonzero(np.abs(hb) > 1e-12)} nonzero, "
+      f"H(f) + H(0.5 - f) = 1 to {np.max(np.abs(Hz + Hz[::-1] - 1)):.1e}, stopband above 0.4 fs {stop:.1f} dB")

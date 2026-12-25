@@ -5,7 +5,8 @@ set coef [exec python -c "print(open('vectors/fir_coeffs.vh').read().split(\"'h\
 foreach {top params} [list \
     fir_tdf    [list COEFFS 128'h$coef] \
     cordic_rot {} \
-    nco        {} ] {
+    nco        {} \
+    cic_dec    {} ] {
     create_project -in_memory -part $part
     read_verilog [glob rtl/*.v]
     if {[llength $params]} {

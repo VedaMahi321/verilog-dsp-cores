@@ -3,7 +3,7 @@
 set -e
 python model/golden.py
 fail=0
-for t in fir cordic nco; do
+for t in fir cordic nco cic; do
     iverilog -g2012 -I . -o sim_$t tb/tb_$t.v rtl/*.v
     out=$(vvp -n sim_$t | grep -E "PASS|FAIL")
     echo "$out"
