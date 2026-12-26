@@ -2,11 +2,13 @@
 # Usage: vivado -mode batch -source syn/synth.tcl
 set part xc7a35tcpg236-1
 set coef [exec python -c "print(open('vectors/fir_coeffs.vh').read().split(\"'h\")[1].split(';')[0])"]
+set hbc  [exec python -c "print(open('vectors/hb_coeffs.vh').read().split(\"'h\")[1].split(';')[0])"]
 foreach {top params} [list \
     fir_tdf    [list COEFFS 128'h$coef] \
     cordic_rot {} \
     nco        {} \
-    cic_dec    {} ] {
+    cic_dec    {} \
+    hb_dec     [list HC 108'h$hbc] ] {
     create_project -in_memory -part $part
     read_verilog [glob rtl/*.v]
     if {[llength $params]} {

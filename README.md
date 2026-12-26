@@ -11,6 +11,7 @@ Python model of the same arithmetic, then placed and routed for an Artix-7.
 | [cordic_rot.v](rtl/cordic_rot.v) | 14-stage pipelined CORDIC, rotation mode, quadrant pre-rotation | 3000 random vectors and angles bit-exact |
 | [nco.v](rtl/nco.v) | 32-bit phase accumulator driving the CORDIC: cos and sin out | 4096 samples bit-exact |
 | [cic_dec.v](rtl/cic_dec.v) | 3-stage CIC decimator, R = 8, 25-bit wrapping registers (Hogenauer) | 512 outputs bit-exact; the model equals the ideal cascade of three length-8 moving sums exactly |
+| [hb_dec.v](rtl/hb_dec.v) | 23-tap half-band decimate-by-2, Q1.17 taps, symmetric pre-add, centre tap as a shift, 5-stage pipeline | 2048 outputs bit-exact (random, 0.05 fs and 0.45 fs tones, a worst-case pattern that saturates) |
 
 ## Accuracy against ideal arithmetic
 
@@ -20,7 +21,7 @@ From [model/golden.py](model/golden.py):
 - CORDIC: largest vector error 14.7 LSB on outputs up to 52,403 (about 0.03%); angle error 0.0096 deg rms. The CORDIC gain K = 1.646760 is left in the output, as is usual; the NCO pre-scales its input by 1/K.
 - NCO: spurious-free dynamic range 73.2 dB at f = 0.0123456 fs (16-bit phase into the CORDIC, 4096-point Blackman FFT).
 - CIC: integer arithmetic, so no rounding at all: the output equals three cascaded length-8 moving sums of the input, decimated by 8, sample for sample. The registers need W + N log2(R) = 16 + 9 = 25 bits (Hogenauer 1981): a full-scale negative input reaches -2^24 exactly, and the integrator overflows cancel. The DC gain is R^3 = 512, and the frequency response of the impulse response matches |sin(pi f R) / sin(pi f)|^3 to 1e-9; at f = 1/R - 0.01 it is 63 dB down.
-- Half-band (design check, no RTL yet): a 23-tap windowed half-band filter has every even-offset tap equal to zero and centre tap 1/2, so H(f) + H(1/2 - f) = 1 to 4e-16 and only 13 taps need multipliers; stopband above 0.4 fs is -83 dB.
+- Half-band: a 23-tap Kaiser-windowed half-band filter has every even-offset tap equal to zero and centre tap 1/2, so H(f) + H(1/2 - f) = 1 to 4e-16. The zeros stay exactly zero after quantising to Q1.17 and the centre tap is exactly 2^16, so one output needs 6 multipliers on pre-added symmetric pairs plus one shift instead of 23 multipliers. Quantised stopband above 0.4 fs: -83.0 dB. Largest difference from floating point on random input is 0.61 LSB, inside the bound of 0.5 LSB rounding plus the coefficient-quantisation error (0.82 LSB). The sum of |h| is 1.35, so a full-scale input can saturate the output; the test includes that case.
 
 ## Artix-7 results
 
@@ -32,8 +33,9 @@ Out-of-context synthesis, placement and routing in Vivado 2018.2 for XC7A35T-1 (
 | CORDIC (14 stages) | 1035 | 762 | 0 | ~206 MHz |
 | NCO | 990 | 762 | 0 | ~213 MHz |
 | CIC (3 stages, R = 8) | 224 | 179 | 0 | ~232 MHz |
+| Half-band (23 taps, decimate by 2) | 206 | 320 | 6 | ~238 MHz (input rate) |
 
-The FIR is limited by the multiply-add path from x into each tap; a registered input and use of the DSP48 cascade port are the next steps.
+The FIR is limited by the multiply-add path from x into each tap; a registered input and use of the DSP48 cascade port are the next steps. In the half-band filter the 39-bit partial sums are kept out of the DSP48s (`use_dsp = "no"`): left to itself Vivado packed the final add into a seventh DSP48 and the path ran at about 135 MHz.
 
 ## Run
 

@@ -173,7 +173,7 @@ alias = 20 * np.log10(Hcf[np.argmin(np.abs(f - (1 / CR - 0.01)))] / CR ** CN)
 print(f"CIC: N={CN} R={CR}, {len(yc)} outputs, exact moving-sum cascade (lag {best[0]} outputs, phase {best[1]}), "
       f"DC gain {CR**CN}, {CB} bits, |H| at f = 1/R - 0.01: {alias:.1f} dB")
 
-# ---------------- half-band filter (design checks only) ----------------
+# ---------------- half-band filter: design checks ----------------
 nh = np.arange(23) - 11
 hb = 0.5 * np.sinc(nh / 2) * np.kaiser(23, 8.0)          # windowed ideal half-band, centre tap 1/2
 idx = np.arange(len(hb)) - len(hb) // 2
@@ -185,3 +185,58 @@ assert np.max(np.abs(Hz + Hz[::-1] - 1)) < 1e-12, "H(f) + H(1/2 - f) = 1"
 stop = 20 * np.log10(np.max(np.abs(Hz[fz >= 0.4])))
 print(f"Half-band: {len(hb)} taps, {np.count_nonzero(np.abs(hb) > 1e-12)} nonzero, "
       f"H(f) + H(0.5 - f) = 1 to {np.max(np.abs(Hz + Hz[::-1] - 1)):.1e}, stopband above 0.4 fs {stop:.1f} dB")
+
+# ---------------- half-band decimator rtl/hb_dec.v ----------------
+HW, HCW, HK = 16, 18, 6
+hq = np.round(hb * 2 ** (HCW - 1)).astype(int)
+hq[len(hq) // 2] = 1 << (HCW - 2)                         # centre 1/2 exactly
+assert np.all(hq[(idx % 2 == 0) & (idx != 0)] == 0), "quantised even-offset taps stay zero"
+assert np.array_equal(hq, hq[::-1]), "quantised taps stay symmetric"
+hodd = [int(hq[len(hq) // 2 + 2 * j + 1]) for j in range(HK)]
+assert all(-(1 << (HCW - 1)) <= v < (1 << (HCW - 1)) for v in hodd)
+packed = 0
+for j, v in enumerate(hodd):
+    packed |= (v & ((1 << HCW) - 1)) << (j * HCW)
+(OUT / "hb_coeffs.vh").write_text(
+    f"localparam [{HK * HCW}-1:0] HB_COEFFS = {HK * HCW}'h{packed:0{HK * HCW // 4}x};\n")
+
+
+def hb_model(x):
+    """Bit-exact model of rtl/hb_dec.v: full-rate FIR evaluated at odd n only."""
+    out = []
+    for n in range(1, len(x), 2):
+        acc = sum(int(hq[k]) * int(x[n - k]) for k in range(len(hq)) if n - k >= 0)
+        v = (acc + (1 << (HCW - 2))) >> (HCW - 1)
+        out.append(max(-(1 << (HW - 1)), min((1 << (HW - 1)) - 1, v)))
+    return out
+
+
+nhb = 4096
+worst = np.where(hq[::-1] >= 0, 32767, -32767)            # drives the accumulator to its maximum
+xh = np.concatenate([rng.integers(-32768, 32768, 2048),
+                     np.round(30000 * np.cos(2 * np.pi * 0.05 * np.arange(768))),
+                     np.round(30000 * np.cos(2 * np.pi * 0.45 * np.arange(768))),
+                     np.resize(np.concatenate([worst, -worst]), 512)]).astype(int)
+assert xh.min() >= -32768 and xh.max() <= 32767, "inputs must fit in 16 bits"
+assert len(xh) == nhb
+yh = hb_model(xh)
+save("hb_x.hex", [hexw(v, HW) for v in xh])
+save("hb_y.hex", [hexw(v, HW) for v in yh])
+# polyphase identity: the decimated output equals even taps on odd input phase plus centre on the other
+full = np.convolve(xh, hq)[:nhb]
+assert all(min(max(((int(full[n]) + (1 << (HCW - 2))) >> (HCW - 1)), -32768), 32767) == yh[(n - 1) // 2]
+           for n in range(1, nhb, 2)), "model equals the full-rate convolution at odd samples"
+Hq = np.real(np.exp(-2j * np.pi * np.outer(fz, idx)) @ (hq / 2 ** (HCW - 1)))
+stopq = 20 * np.log10(np.max(np.abs(Hq[fz >= 0.4])))
+gain = np.sum(np.abs(hq)) / 2 ** (HCW - 1)
+sat = sum(1 for v in yh if v in (32767, -32768))
+yf = np.convolve(xh[:2048] / 32768, hb)[1:2048:2] * 32768
+ok = np.abs(yf) < 32767                                   # leave out outputs that saturate
+err = np.max(np.abs(np.array(yh[:1024])[ok] - yf[ok]))
+bound = 0.5 + np.sum(np.abs(hq / 2 ** (HCW - 1) - hb)) * 32768   # rounding + coefficient quantisation
+assert err <= bound, "fixed-point output within rounding + coefficient-quantisation bound"
+pas = np.array(yh[1024 + 50:1024 + 384]); sto = np.array(yh[1024 + 384 + 50:1024 + 768])
+print(f"Half-band decimator: {HK} multipliers + 1 shift for {len(hq)} taps, quantised stopband above 0.4 fs "
+      f"{stopq:.1f} dB, sum|h| = {gain:.4f} (saturation reachable: {sat} saturated outputs on the worst-case "
+      f"pattern), max error vs float {err:.2f} LSB (bound {bound:.2f}, {np.count_nonzero(~ok)} saturating random outputs left out), 0.05 fs tone peak {np.max(np.abs(pas))}, "
+      f"0.45 fs tone peak {np.max(np.abs(sto))}")
